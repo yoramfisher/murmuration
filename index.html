@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Murmuration</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#142537}
+canvas{display:block;width:100%;height:100%}
+#panel{position:fixed;left:18px;bottom:18px;color:#ecf3f6;background:rgba(15,29,40,.82);border:1px solid #ffffff30;border-radius:14px;padding:16px;width:260px;font:13px system-ui,-apple-system,sans-serif;backdrop-filter:blur(12px);transition:opacity .5s}
+#panel.hidden{opacity:0;pointer-events:none}h1{font-size:18px;font-weight:550;margin:0 0 12px}label{display:flex;justify-content:space-between;margin:12px 0 4px}input[type=range]{width:100%;accent-color:#a9d3e4}button{background:#ffffff15;color:inherit;border:1px solid #ffffff35;border-radius:8px;padding:7px 10px;cursor:pointer;font:inherit}button:hover{background:#ffffff30}.buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}small{display:block;color:#b8cbd4;margin-top:10px;line-height:1.4}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-label="Animated three-dimensional flock of birds"></canvas>
+<section id="panel">
+<h1>Murmuration</h1>
+<label for="count">Birds <span id="countVal">500</span></label>
+<input id="count" type="range" min="80" max="1200" step="20" value="500">
+<label for="spacing">Neighbor spacing <span id="spacingVal">1.0</span></label>
+<input id="spacing" type="range" min="0.6" max="1.6" step="0.1" value="1">
+<label for="speed">Time speed <span id="speedVal">1.0×</span></label>
+<input id="speed" type="range" min="0.4" max="1.8" step="0.1" value="1">
+<div class="buttons"><button id="pause">Pause</button><button id="reset">Restart</button><button id="full">Full screen</button><button id="hide">Hide</button></div>
+<small>Move the pointer or press H for controls. Space pauses. F toggles full screen.</small>
+</section>
+<script>
+'use strict';
+(() => {
+const canvas=document.getElementById('sky'),ctx=canvas.getContext('2d');
+const el=id=>document.getElementById(id);
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), rand=(a,b)=>a+Math.random()*(b-a);
+let W=1,H=1,dpr=1,skyPaint,glowPaint, birds=[], time=0, paused=false, speed=1, spacing=1, target=500;
+let cloudSprites=[], clouds=[];
+let last=0,acc=0,hiddenTimer, panel=el('panel');
+function resize(){
+ W=innerWidth; H=innerHeight; dpr=Math.min(devicePixelRatio||1,2);
+ canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ skyPaint=ctx.createLinearGradient(0,0,0,H);
+ skyPaint.addColorStop(0,'#344e68');skyPaint.addColorStop(.43,'#819aab');skyPaint.addColorStop(.76,'#d8bdab');skyPaint.addColorStop(1,'#e5c5ad');
+ glowPaint=ctx.createRadialGradient(W*.76,H*.72,0,W*.76,H*.72,Math.max(W,H)*.65);
+ glowPaint.addColorStop(0,'rgba(255,224,180,.42)');glowPaint.addColorStop(1,'rgba(255,224,180,0)');
+}
+function bird(){
+ const x=rand(-1,1),y=rand(-1,1),z=rand(-1,1);
+ return {x:x*13,y:y*7,z:z*17,vx:rand(4,7),vy:rand(-1.8,1.8),vz:rand(-3.5,3.5),
+ fx:0,fy:0,fz:0,bank:0,phase:rand(0,Math.PI*2),size:rand(.83,1.15)};
+}
+function populate(){while(birds.length<target)birds.push(bird());birds.length=target;}
+function reset(){birds=[];time=0;acc=0;populate();}
+const cell=5.6, maxNeighbors=7;
+function step(dt){
+ time+=dt;
+ const radius=cell*spacing, r2=radius*radius, desired=1.18*spacing;
+ const grid=new Map();
+ const key=(x,y,z)=>x+','+y+','+z;
+ for(let i=0;i<birds.length;i++){
+  const b=birds[i]; b.gx=Math.floor(b.x/radius);b.gy=Math.floor(b.y/radius);b.gz=Math.floor(b.z/radius);
+  const k=key(b.gx,b.gy,b.gz);let bucket=grid.get(k);if(!bucket)grid.set(k,bucket=[]);bucket.push(i);
+ }
+ const ids=new Int32Array(maxNeighbors), ds=new Float64Array(maxNeighbors);
+ const cx=12*Math.sin(time*.115),cy=4*Math.sin(time*.19),cz=17*Math.sin(time*.19);
+ for(let i=0;i<birds.length;i++){
+  const b=birds[i];let n=0;
+  for(let ix=-1;ix<=1;ix++)for(let iy=-1;iy<=1;iy++)for(let iz=-1;iz<=1;iz++){
+   const bucket=grid.get(key(b.gx+ix,b.gy+iy,b.gz+iz));if(!bucket)continue;
+   for(const j of bucket){
+    if(j===i)continue;
+    const o=birds[j],dx=o.x-b.x,dy=o.y-b.y,dz=o.z-b.z,d=dx*dx+dy*dy+dz*dz;
+    if(d>r2||d<1e-10)continue;
+    let p=n;while(p>0&&ds[p-1]>d){if(p<maxNeighbors){ds[p]=ds[p-1];ids[p]=ids[p-1];}p--;}
+    if(p<maxNeighbors){ds[p]=d;ids[p]=j;if(n<maxNeighbors)n++;}
+   }
+  }
+  let sx=0,sy=0,sz=0,ax=0,ay=0,az=0,rx=0,ry=0,rz=0;
+  for(let k=0;k<n;k++){
+   const o=birds[ids[k]],dx=o.x-b.x,dy=o.y-b.y,dz=o.z-b.z,d=Math.sqrt(ds[k]);
+   sx+=dx;sy+=dy;sz+=dz;
+   ax+=o.vx;ay+=o.vy;az+=o.vz;
+   // A spring toward the preferred separation from each neighbor.
+   const f=clamp((d-desired)/d,-3,1);
+   rx+=dx*f;ry+=dy*f;rz+=dz*f;
+  }
+  let fx=0,fy=0,fz=0;
+  if(n){
+   const inv=1/n;
+   fx=(ax*inv-b.vx)*1.65+rx*inv*2.5+sx*inv*.28;
+   fy=(ay*inv-b.vy)*1.65+ry*inv*2.5+sy*inv*.28;
+   fz=(az*inv-b.vz)*1.65+rz*inv*2.5+sz*inv*.28;
+  }
+  // Soft ellipsoidal confinement and a slowly moving collective destination.
+  const dx=b.x-cx,dy=b.y-cy,dz=b.z-cz;
+  const q=Math.sqrt((dx/27)**2+(dy/15)**2+(dz/26)**2);
+  const wall=Math.max(0,q-.78)*8;
+  fx+=-dx*.032-dx*wall*.25;
+  fy+=-dy*.065-dy*wall*.4;
+  fz+=-dz*.035-dz*wall*.34;
+  // Keep the flock safely in front of the camera and let it sweep through depth.
+  fz-=Math.max(0,b.z-34)*1.6;
+  fz+=Math.max(0,-b.z-40)*1.1;
+  // Smooth common air currents plus small individual variations.
+  fx+=1.05*Math.cos(time*.31+b.y*.11);
+  fy+=1.15*Math.sin(time*.37+b.x*.09+b.z*.08);
+  fz+=1.7*Math.cos(time*.29+b.x*.08);
+  const v=Math.hypot(b.vx,b.vy,b.vz)||1;
+  const cruise=6.1+b.size*.6;
+  const thrust=clamp((cruise-v)*1.8,-3,3);
+  fx+=b.vx/v*thrust;fy+=b.vy/v*thrust;fz+=b.vz/v*thrust;
+  // Limit lateral acceleration and blend the requested force over time.
+  const mag=Math.hypot(fx,fy,fz),lim=mag>7.5?7.5/mag:1;
+  const blend=1-Math.exp(-dt*5);
+  b.fx+=(fx*lim-b.fx)*blend;b.fy+=(fy*lim-b.fy)*blend;b.fz+=(fz*lim-b.fz)*blend;
+ }
+ for(const b of birds){
+  const oldx=b.vx,oldz=b.vz;
+  b.vx+=b.fx*dt;b.vy+=b.fy*dt;b.vz+=b.fz*dt;
+  b.x+=b.vx*dt;b.y+=b.vy*dt;b.z+=b.vz*dt;
+  const turn=(oldx*b.fz-oldz*b.fx)/Math.max(12,b.vx*b.vx+b.vz*b.vz);
+  b.bank+=(clamp(turn*1.8,-1.05,1.05)-b.bank)*(1-Math.exp(-dt*3));
+  b.phase+=dt*(25+b.size*2);
+ }
+}
+// Cumulus sprites are lit from above and the right by a small, procedural
+// density volume. The expensive lighting is baked once and reused each frame.
+function makeCloud(seed){
+ let state=seed>>>0;
+ function random(){state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;}
+ const range=(a,b)=>a+(b-a)*random();
+ const N=32, noise=new Float32Array(N*N*N);
+ for(let i=0;i<noise.length;i++)noise[i]=random();
+ const smooth=t=>t*t*(3-2*t);
+ function value(x,y,z){
+  const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z);
+  const a=smooth(x-X),b=smooth(y-Y),c=smooth(z-Z);
+  function at(i,j,k){return noise[(i&31)+((j&31)<<5)+((k&31)<<10)];}
+  const l=(v,w,t)=>v+(w-v)*t;
+  return l(l(l(at(X,Y,Z),at(X+1,Y,Z),a),l(at(X,Y+1,Z),at(X+1,Y+1,Z),a),b),
+   l(l(at(X,Y,Z+1),at(X+1,Y,Z+1),a),l(at(X,Y+1,Z+1),at(X+1,Y+1,Z+1),a),b),c);
+ }
+ const w=192,h=100,d=32,volume=new Float32Array(w*h*d);
+ const lobes=[];
+ // Broad, flattened base with irregular rising turrets.
+ for(let i=0;i<9;i++){
+  const x=-.77+i*.19;
+  lobes.push([x,range(.15,.36),range(-.18,.18),range(.22,.37),range(.20,.35),range(.48,.77)]);
+ }
+ for(let i=0;i<12;i++){
+  const x=range(-.66,.65),peak=1-Math.abs(x)*.6;
+  lobes.push([x,range(-.48,.04)*peak,range(-.28,.22),range(.15,.35),range(.23,.49)*peak,range(.35,.67)]);
+ }
+ for(let k=0;k<d;k++)for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+  // Leave room around the outer lobes so the cloud fades naturally
+  // before it reaches the edge of the sprite.
+  const x=(i/(w-1)*2-1)*1.4,y=(j/(h-1)*2-1)*1.2,z=k/(d-1)*2-1;
+  let field=-2;
+  for(const l of lobes){
+   const dx=(x-l[0])/l[3],dy=(y-l[1])/l[4],dz=(z-l[2])/l[5];
+   const v=1-dx*dx-dy*dy-dz*dz;
+   if(v>field)field=v;
+  }
+  if(field<-.65)continue;
+  const n=(value(x*4+9,y*4+9,z*4+9)-.5)*.67+
+    (value(x*9+17,y*9+17,z*9+17)-.5)*.32+
+    (value(x*19+5,y*19+5,z*19+5)-.5)*.15;
+  const edge=clamp((field+n+.10)*2.1,0,1);
+  const border=clamp((1.4-Math.abs(x))/.12,0,1)*
+   clamp((1.2-Math.abs(y))/.12,0,1);
+  volume[i+w*(j+h*k)]=edge*clamp((.76-y)*12,0,1)*border;
+ }
+ const sprite=document.createElement('canvas');sprite.width=w;sprite.height=h;
+ const g=sprite.getContext('2d'),im=g.createImageData(w,h),pix=im.data;
+ function sample(i,j,k){return i<0||i>=w||j<0||j>=h||k<0||k>=d?0:volume[i+w*(j+h*k)];}
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+  let trans=1,red=0,green=0,blue=0;
+  for(let k=0;k<d&&trans>.015;k++){
+   const rho=sample(i,j,k);if(!rho)continue;
+   // Trace a short path toward the sun through the density.
+   let shadow=0;
+   for(let m=1;m<=7;m++)shadow+=sample(i+m*2,j-m*3,k+m);
+   const light=Math.exp(-shadow*.27);
+   const a=1-Math.exp(-rho*.19),weight=trans*a;
+   red+=weight*(151+103*light);green+=weight*(163+88*light);blue+=weight*(179+67*light);
+   trans*=1-a;
+  }
+  const alpha=1-trans,idx=(j*w+i)*4;
+  if(alpha>0){pix[idx]=red/alpha;pix[idx+1]=green/alpha;pix[idx+2]=blue/alpha;pix[idx+3]=alpha*255;}
+ }
+ g.putImageData(im,0,0);return sprite;
+}
+function initClouds(){
+ cloudSprites=Array.from({length:5},(_,i)=>makeCloud(9127+i*737));
+ clouds=[];
+ // Distant clouds are smaller, paler and slower.
+ for(let layer=0;layer<2;layer++)for(let i=0;i<(layer?5:7);i++){
+  clouds.push({sprite:(i+layer*2)%5,x:(i+rand(-.25,.25))/(layer?5:7),
+   y:layer?rand(.32,.78):rand(.20,.70),w:layer?rand(.27,.43):rand(.13,.26),
+   opacity:layer?rand(.60,.84):rand(.30,.49),speed:layer?.0011:.00055,
+   phase:rand(0,Math.PI*2),flip:randomFlip()});
+ }
+}
+function randomFlip(){return Math.random()<.5;}
+function drawClouds(){
+ for(const c of clouds){
+  const x=(((c.x+time*c.speed+1)%2.0)+2)%2.0-0.5;
+  // A slow breathing scale and opacity suggest gradual condensation.
+  const grow=.5+.5*Math.sin(time*.035+c.phase);
+  const coreWidth=W*c.w*(.90+.15*grow);
+  const width=coreWidth*1.4,height=coreWidth*(100/192)*1.2;
+  const y=H*c.y-height*.5;
+  for(const offset of [-2,0,2]){
+   const left=(x+offset)*W-width*.5;
+   if(left>W||left+width<0)continue;
+   ctx.save();ctx.globalAlpha=c.opacity*(.76+.24*grow);
+   if(c.flip){ctx.translate(left+width,y);ctx.scale(-1,1);ctx.drawImage(cloudSprites[c.sprite],0,0,width,height);}
+   else ctx.drawImage(cloudSprites[c.sprite],left,y,width,height);
+   ctx.restore();
+  }
+ }
+}
+function drawBird(b){
+ // Build a local forward, right and up frame from the actual velocity.
+ const v=Math.hypot(b.vx,b.vy,b.vz)||1;
+ const f=[b.vx/v,b.vy/v,b.vz/v];
+ const h=Math.hypot(f[0],f[2])||1;
+ const r=[-f[2]/h,0,f[0]/h];
+ const u=[-f[1]*f[0]/h,h,-f[1]*f[2]/h];
+ const cb=Math.cos(b.bank),sb=Math.sin(b.bank);
+ const right=r.map((a,i)=>a*cb+u[i]*sb);
+ const up=u.map((a,i)=>a*cb-r[i]*sb);
+ const focal=72,depth=focal-b.z,scale=Math.min(W,H)*1.12/depth;
+ const px=W*.5+b.x*scale,py=H*.49-b.y*scale;
+ if(px < -30||px>W+30||py < -30||py>H+30)return;
+ const size=b.size*.58;
+ function project(a,c,d){
+  const x=b.x+size*(f[0]*a+right[0]*c+up[0]*d);
+  const y=b.y+size*(f[1]*a+right[1]*c+up[1]*d);
+  const z=b.z+size*(f[2]*a+right[2]*c+up[2]*d);
+  const s=Math.min(W,H)*1.12/(focal-z);
+  return [W*.5+x*s,H*.49-y*s];
+ }
+ function shape(points){
+  ctx.beginPath();points.forEach((p,i)=>{const q=project(...p);if(i)ctx.lineTo(q[0],q[1]);else ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.fill();
+ }
+ const flap=Math.sin(b.phase)*.72;
+ const lift=Math.sin(flap),spread=Math.cos(flap);
+ const shade=clamp(33+(b.z+18)*.48+Math.abs(up[2])*8,27,65)|0;
+ ctx.fillStyle='rgb('+shade+','+(shade+7)+','+(shade+13)+')';
+ for(const side of [-1,1]){
+  shape([[.23,0,.02],[.12,side*.40,lift*.38],[-.30,side*.91*spread,lift*.88],[-.22,side*.42,lift*.40],[-.19,0,0]]);
+ }
+ shape([[.48,0,.035],[.31,.115,.02],[-.15,.13,0],[-.44,.055,-.02],[-.70,.18,-.04],[-.60,0,-.04],[-.70,-.18,-.04],[-.44,-.055,-.02],[-.15,-.13,0],[.31,-.115,.02]]);
+}
+function render(){
+ ctx.fillStyle=skyPaint;ctx.fillRect(0,0,W,H);ctx.fillStyle=glowPaint;ctx.fillRect(0,0,W,H);
+ drawClouds();
+ // Far birds first, for depth and natural overlap.
+ birds.sort((a,b)=>a.z-b.z);
+ for(const b of birds)drawBird(b);
+}
+function frame(ms){
+ if(!last)last=ms;
+ const elapsed=Math.min((ms-last)/1000,.08);last=ms;
+ if(!paused){acc+=elapsed*speed;const dt=1/60;while(acc>=dt){step(dt);acc-=dt;}}
+ render();requestAnimationFrame(frame);
+}
+function showPanel(){
+ panel.classList.remove('hidden');clearTimeout(hiddenTimer);
+ hiddenTimer=setTimeout(()=>{if(!panel.matches(':hover')&&!panel.contains(document.activeElement))panel.classList.add('hidden');else showPanel();},5000);
+}
+function hidePanel(){clearTimeout(hiddenTimer);panel.classList.add('hidden');}
+function togglePause(){paused=!paused;el('pause').textContent=paused?'Resume':'Pause';}
+async function full(){
+ try{if(document.fullscreenElement||document.webkitFullscreenElement){
+  const exit=document.exitFullscreen||document.webkitExitFullscreen;await exit.call(document);
+ }else{const root=document.documentElement;const enter=root.requestFullscreen||root.webkitRequestFullscreen;if(enter)await enter.call(root);}}
+ catch(e){console.warn('Full screen unavailable',e);}
+}
+el('count').oninput=e=>{target=+e.target.value;el('countVal').textContent=target;populate();showPanel();};
+el('spacing').oninput=e=>{spacing=+e.target.value;el('spacingVal').textContent=spacing.toFixed(1);showPanel();};
+el('speed').oninput=e=>{speed=+e.target.value;el('speedVal').textContent=speed.toFixed(1)+'×';showPanel();};
+el('pause').onclick=()=>{togglePause();showPanel();};el('reset').onclick=()=>{reset();showPanel();};
+el('full').onclick=()=>{full();showPanel();};el('hide').onclick=hidePanel;
+addEventListener('pointermove',showPanel,{passive:true});
+addEventListener('keydown',e=>{
+ if(/INPUT|BUTTON/.test(document.activeElement.tagName))return;
+ if(e.code==='Space'){e.preventDefault();togglePause();showPanel();}
+ if(e.key.toLowerCase()==='h'){panel.classList.contains('hidden')?showPanel():hidePanel();}
+ if(e.key.toLowerCase()==='f'){full();showPanel();}
+});
+addEventListener('resize',resize);
+document.addEventListener('visibilitychange',()=>{last=0;acc=0;});
+resize();initClouds();reset();showPanel();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
