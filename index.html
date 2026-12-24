@@ -8,13 +8,15 @@
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#142537}
 canvas{display:block;width:100%;height:100%}
 #panel{position:fixed;left:18px;bottom:18px;color:#ecf3f6;background:rgba(15,29,40,.82);border:1px solid #ffffff30;border-radius:14px;padding:16px;width:260px;font:13px system-ui,-apple-system,sans-serif;backdrop-filter:blur(12px);transition:opacity .5s}
-#panel.hidden{opacity:0;pointer-events:none}h1{font-size:18px;font-weight:550;margin:0 0 12px}label{display:flex;justify-content:space-between;margin:12px 0 4px}input[type=range]{width:100%;accent-color:#a9d3e4}button{background:#ffffff15;color:inherit;border:1px solid #ffffff35;border-radius:8px;padding:7px 10px;cursor:pointer;font:inherit}button:hover{background:#ffffff30}.buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}small{display:block;color:#b8cbd4;margin-top:10px;line-height:1.4}
+#panel.hidden{opacity:0;pointer-events:none}h1{font-size:18px;font-weight:550;margin:0 0 12px}label{display:flex;justify-content:space-between;margin:12px 0 4px}input[type=range]{width:100%;accent-color:#a9d3e4}button{background:#ffffff15;color:inherit;border:1px solid #ffffff35;border-radius:8px;padding:7px 10px;cursor:pointer;font:inherit}button:hover{background:#ffffff30}select{width:100%;background:#263c4b;color:#ecf3f6;border:1px solid #ffffff35;border-radius:8px;padding:7px;font:inherit}.buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}small{display:block;color:#b8cbd4;margin-top:10px;line-height:1.4}
 </style>
 </head>
 <body>
 <canvas id="sky" aria-label="Animated three-dimensional flock of birds"></canvas>
 <section id="panel">
 <h1>Murmuration</h1>
+<label for="mood">Atmosphere</label>
+<select id="mood"><option value="gold">Golden hour</option><option value="rose">Rose dusk</option><option value="blue">Blue hour</option></select>
 <label for="count">Birds <span id="countVal">500</span></label>
 <input id="count" type="range" min="80" max="1200" step="20" value="500">
 <label for="spacing">Neighbor spacing <span id="spacingVal">1.0</span></label>
@@ -31,16 +33,24 @@ const canvas=document.getElementById('sky'),ctx=canvas.getContext('2d');
 const el=id=>document.getElementById(id);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), rand=(a,b)=>a+Math.random()*(b-a);
 let W=1,H=1,dpr=1,skyPaint,glowPaint, birds=[], time=0, paused=false, speed=1, spacing=1, target=500;
-let cloudSprites=[], clouds=[];
+let cloudSprites=[], tintedClouds=[], clouds=[], mood='gold';
+const atmospheres={
+ gold:{sky:['#294466','#6488a3','#d5a49a','#f4c38c','#e6a16e'],sun:[1,.80,.31],halo:'255,190,108',disk:'#fff1c4',tint:['#ffe2ae','#a87772'],glint:[255,207,143]},
+ rose:{sky:['#242e57','#62527e','#bd7894','#f3a28a','#d77d80'],sun:[1,.72,.29],halo:'255,139,132',disk:'#ffe1b7',tint:['#ffd1b6','#885c80'],glint:[255,168,149]},
+ blue:{sky:['#10213e','#294f77','#527fa0','#93adbd','#829ba9'],sun:[1,.88,.20],halo:'164,207,255',disk:'#e7f3ff',tint:['#b9d7ed','#536b85'],glint:[174,211,255]}
+};
 let last=0,acc=0,hiddenTimer, panel=el('panel');
 function resize(){
  W=innerWidth; H=innerHeight; dpr=Math.min(devicePixelRatio||1,2);
  canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
  ctx.setTransform(dpr,0,0,dpr,0,0);
+ const palette=atmospheres[mood];
  skyPaint=ctx.createLinearGradient(0,0,0,H);
- skyPaint.addColorStop(0,'#344e68');skyPaint.addColorStop(.43,'#819aab');skyPaint.addColorStop(.76,'#d8bdab');skyPaint.addColorStop(1,'#e5c5ad');
- glowPaint=ctx.createRadialGradient(W*.76,H*.72,0,W*.76,H*.72,Math.max(W,H)*.65);
- glowPaint.addColorStop(0,'rgba(255,224,180,.42)');glowPaint.addColorStop(1,'rgba(255,224,180,0)');
+ [0,.36,.65,.83,1].forEach((p,i)=>skyPaint.addColorStop(p,palette.sky[i]));
+ // The light source stays outside the frame, leaving only a broad sky gradient.
+ const gx=W*1.12,gy=H*.42;
+ glowPaint=ctx.createRadialGradient(gx,gy,0,gx,gy,Math.max(W,H)*.95);
+ glowPaint.addColorStop(0,'rgba('+palette.halo+',.48)');glowPaint.addColorStop(.42,'rgba('+palette.halo+',.19)');glowPaint.addColorStop(1,'rgba('+palette.halo+',0)');
 }
 function bird(){
  const x=rand(-1,1),y=rand(-1,1),z=rand(-1,1);
@@ -52,7 +62,13 @@ function reset(){birds=[];time=0;acc=0;populate();}
 const cell=5.6, maxNeighbors=7;
 function step(dt){
  time+=dt;
- const radius=cell*spacing, r2=radius*radius, desired=1.18*spacing;
+ // A slow cycle changes the preferred separation and the space available
+ // to the flock. Forces remain bounded so each bird turns continuously.
+ const pulse=time*Math.PI*2/24;
+ const breath=1.20-.60*Math.cos(pulse);
+ const radius=cell*spacing*Math.max(1,breath), r2=radius*radius;
+ const desired=1.18*spacing*breath;
+ const spreadForce=.38*Math.sin(pulse);
  const grid=new Map();
  const key=(x,y,z)=>x+','+y+','+z;
  for(let i=0;i<birds.length;i++){
@@ -91,11 +107,16 @@ function step(dt){
   }
   // Soft ellipsoidal confinement and a slowly moving collective destination.
   const dx=b.x-cx,dy=b.y-cy,dz=b.z-cz;
-  const q=Math.sqrt((dx/27)**2+(dy/15)**2+(dz/26)**2);
+  const room=.78+.30*breath;
+  const q=Math.sqrt((dx/(27*room))**2+(dy/(15*room))**2+(dz/(26*room))**2);
   const wall=Math.max(0,q-.78)*8;
   fx+=-dx*.032-dx*wall*.25;
   fy+=-dy*.065-dy*wall*.4;
   fz+=-dz*.035-dz*wall*.34;
+  // Outward pressure during expansion, inward pressure during contraction.
+  // A traveling variation lets different parts of the flock peel away in waves.
+  const wave=spreadForce*(.80+.20*Math.sin(time*.45+b.x*.13+b.z*.09));
+  fx+=dx*wave;fy+=dy*wave;fz+=dz*wave;
   // Keep the flock safely in front of the camera and let it sweep through depth.
   fz-=Math.max(0,b.z-34)*1.6;
   fz+=Math.max(0,-b.z-40)*1.1;
@@ -188,9 +209,21 @@ function makeCloud(seed){
  }
  g.putImageData(im,0,0);return sprite;
 }
+function tintClouds(){
+ const p=atmospheres[mood];
+ tintedClouds=cloudSprites.map(src=>{
+  const c=document.createElement('canvas');c.width=src.width;c.height=src.height;
+  const g=c.getContext('2d');g.drawImage(src,0,0);
+  g.globalCompositeOperation='source-atop';
+  const tint=g.createLinearGradient(0,0,0,c.height);
+  tint.addColorStop(0,p.tint[0]);tint.addColorStop(1,p.tint[1]);
+  g.globalAlpha=.36;g.fillStyle=tint;g.fillRect(0,0,c.width,c.height);
+  return c;
+ });
+}
 function initClouds(){
  cloudSprites=Array.from({length:5},(_,i)=>makeCloud(9127+i*737));
- clouds=[];
+ tintClouds();clouds=[];
  // Distant clouds are smaller, paler and slower.
  for(let layer=0;layer<2;layer++)for(let i=0;i<(layer?5:7);i++){
   clouds.push({sprite:(i+layer*2)%5,x:(i+rand(-.25,.25))/(layer?5:7),
@@ -212,8 +245,8 @@ function drawClouds(){
    const left=(x+offset)*W-width*.5;
    if(left>W||left+width<0)continue;
    ctx.save();ctx.globalAlpha=c.opacity*(.76+.24*grow);
-   if(c.flip){ctx.translate(left+width,y);ctx.scale(-1,1);ctx.drawImage(cloudSprites[c.sprite],0,0,width,height);}
-   else ctx.drawImage(cloudSprites[c.sprite],left,y,width,height);
+   if(c.flip){ctx.translate(left+width,y);ctx.scale(-1,1);ctx.drawImage(tintedClouds[c.sprite],0,0,width,height);}
+   else ctx.drawImage(tintedClouds[c.sprite],left,y,width,height);
    ctx.restore();
   }
  }
@@ -245,7 +278,19 @@ function drawBird(b){
  const flap=Math.sin(b.phase)*.72;
  const lift=Math.sin(flap),spread=Math.cos(flap);
  const shade=clamp(33+(b.z+18)*.48+Math.abs(up[2])*8,27,65)|0;
- ctx.fillStyle='rgb('+shade+','+(shade+7)+','+(shade+13)+')';
+ // The camera is on the positive Z axis. A bank exposes the pale underside
+ // when the local up vector points away from the viewer.
+ const belly=clamp((-up[2]+.08)/.88,0,1);
+ const sun=atmospheres[mood].glint;
+ const facing=clamp(up[0]*.42+up[1]*.55+up[2]*.32,0,1);
+ const shine=Math.pow(facing,5)*.42*(1-belly);
+ const base=[shade,shade+7,shade+13];
+ const underside=[105,115,120];
+ const rgb=base.map((v,i)=>{
+  const lit=v*(1-shine)+sun[i]*shine;
+  return Math.round(lit*(1-belly)+underside[i]*belly);
+ });
+ ctx.fillStyle='rgb('+rgb.join(',')+')';
  for(const side of [-1,1]){
   shape([[.23,0,.02],[.12,side*.40,lift*.38],[-.30,side*.91*spread,lift*.88],[-.22,side*.42,lift*.40],[-.19,0,0]]);
  }
@@ -276,6 +321,7 @@ async function full(){
  }else{const root=document.documentElement;const enter=root.requestFullscreen||root.webkitRequestFullscreen;if(enter)await enter.call(root);}}
  catch(e){console.warn('Full screen unavailable',e);}
 }
+el('mood').onchange=e=>{mood=e.target.value;tintClouds();resize();showPanel();};
 el('count').oninput=e=>{target=+e.target.value;el('countVal').textContent=target;populate();showPanel();};
 el('spacing').oninput=e=>{spacing=+e.target.value;el('spacingVal').textContent=spacing.toFixed(1);showPanel();};
 el('speed').oninput=e=>{speed=+e.target.value;el('speedVal').textContent=speed.toFixed(1)+'×';showPanel();};
@@ -283,7 +329,7 @@ el('pause').onclick=()=>{togglePause();showPanel();};el('reset').onclick=()=>{re
 el('full').onclick=()=>{full();showPanel();};el('hide').onclick=hidePanel;
 addEventListener('pointermove',showPanel,{passive:true});
 addEventListener('keydown',e=>{
- if(/INPUT|BUTTON/.test(document.activeElement.tagName))return;
+ if(/INPUT|BUTTON|SELECT/.test(document.activeElement.tagName))return;
  if(e.code==='Space'){e.preventDefault();togglePause();showPanel();}
  if(e.key.toLowerCase()==='h'){panel.classList.contains('hidden')?showPanel():hidePanel();}
  if(e.key.toLowerCase()==='f'){full();showPanel();}
